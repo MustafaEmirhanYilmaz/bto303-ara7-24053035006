@@ -34,7 +34,7 @@ export async function GET(
       return NextResponse.json({ error: 'Dosya içeriği bulunamadı.' }, { status: 404 });
     }
 
-    return new NextResponse(buffer, {
+    return new NextResponse(new Uint8Array(buffer), {
       headers: {
         'Content-Type': file.mime_type || 'application/octet-stream',
         'Content-Disposition': 'inline',

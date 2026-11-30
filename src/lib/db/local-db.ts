@@ -1,3 +1,4 @@
+// @ts-expect-error node:sqlite is natively built into Node 22+
 import { DatabaseSync } from 'node:sqlite';
 import path from 'path';
 import fs from 'fs';

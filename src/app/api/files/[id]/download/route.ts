@@ -38,7 +38,7 @@ export async function GET(
     }
 
     const downloadName = encodeURIComponent(file.original_name || file.name);
-    return new NextResponse(buffer, {
+    return new NextResponse(new Uint8Array(buffer), {
       headers: {
         'Content-Type': file.mime_type || 'application/octet-stream',
         'Content-Disposition': `attachment; filename*=UTF-8''${downloadName}`,
