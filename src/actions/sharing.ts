@@ -4,6 +4,18 @@ import { createClient } from '@/lib/supabase/server';
 import { ActionResult, FileItem, Folder, ItemType, Share, SharePermission } from '@/types';
 import { checkFileAccess, checkFolderAccess } from '@/lib/permissions';
 import { revalidatePath } from 'next/cache';
+import { getCurrentUser } from '@/lib/auth/session';
+import {
+  isLocalDbMode,
+  localShareItem,
+  localListSharesForItem,
+  localUpdateSharePermission,
+  localRemoveShare,
+  localListSharedWithMe,
+  localCheckFolderAccess,
+  localCheckFileAccess,
+  localLogActivity,
+} from '@/lib/db/local-db';
 
 export async function shareItem(
   itemType: ItemType,
@@ -16,21 +28,36 @@ export async function shareItem(
     return { success: false, error: 'Lütfen paylaşılacak kullanıcının e-posta adresini girin.' };
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
-  // 1. Prevent sharing with self
-  if (user.email?.toLowerCase() === cleanEmail) {
+  if (user.email.toLowerCase() === cleanEmail) {
     return { success: false, error: 'Bir öğeyi kendi hesabınızla paylaşamazsınız.' };
   }
 
-  // 2. Check that the current user is strictly the OWNER of the item
+  if (isLocalDbMode()) {
+    try {
+      if (itemType === 'folder') {
+        const check = localCheckFolderAccess(itemId, user.id, 'owner');
+        if (!check.isOwner) return { success: false, error: 'Yalnızca klasör sahibi paylaşabilir.' };
+      } else {
+        const check = localCheckFileAccess(itemId, user.id, 'owner');
+        if (!check.isOwner) return { success: false, error: 'Yalnızca dosya sahibi paylaşabilir.' };
+      }
+
+      const share = localShareItem(user.id, itemType, itemId, cleanEmail, permission);
+      localLogActivity(user.id, `share_${itemType}`, itemType, itemId);
+      revalidatePath('/dashboard');
+      revalidatePath('/dashboard/paylasilanlar');
+      return { success: true, message: `Öğe başarıyla ${cleanEmail} ile paylaşıldı.`, data: share };
+    } catch (err) {
+      return { success: false, error: (err as Error).message };
+    }
+  }
+
+  const supabase = await createClient();
   if (itemType === 'folder') {
     const permCheck = await checkFolderAccess(supabase, itemId, user.id, 'owner');
     if (!permCheck.allowed || !permCheck.isOwner) {
@@ -43,7 +70,6 @@ export async function shareItem(
     }
   }
 
-  // 3. Find recipient profile
   const { data: recipient, error: recError } = await supabase
     .from('profiles')
     .select('id, email, full_name')
@@ -57,7 +83,6 @@ export async function shareItem(
     };
   }
 
-  // 4. Upsert share record
   const { data: share, error: shareError } = await supabase
     .from('shares')
     .upsert(
@@ -83,7 +108,6 @@ export async function shareItem(
     };
   }
 
-  // 5. Log activity
   await supabase.from('activity_logs').insert({
     user_id: user.id,
     action: `share_${itemType}`,
@@ -101,15 +125,16 @@ export async function listSharesForItem(
   itemType: ItemType,
   itemId: string
 ): Promise<{ shares: Share[]; error?: string }> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { shares: [], error: 'Oturum açmanız gerekiyor.' };
   }
 
+  if (isLocalDbMode()) {
+    return { shares: localListSharesForItem(itemType, itemId) };
+  }
+
+  const supabase = await createClient();
   const { data, error } = await supabase
     .from('shares')
     .select('*, shared_with:profiles!shares_shared_with_user_id_fkey(*)')
@@ -127,15 +152,19 @@ export async function updateSharePermission(
   shareId: string,
   newPermission: SharePermission
 ): Promise<ActionResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
+  if (isLocalDbMode()) {
+    localUpdateSharePermission(shareId, newPermission);
+    revalidatePath('/dashboard');
+    revalidatePath('/dashboard/paylasilanlar');
+    return { success: true, message: 'Paylaşım yetkisi başarıyla güncellendi.' };
+  }
+
+  const supabase = await createClient();
   const { data: share } = await supabase
     .from('shares')
     .select('owner_id')
@@ -164,15 +193,19 @@ export async function updateSharePermission(
 }
 
 export async function removeShare(shareId: string): Promise<ActionResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
+  if (isLocalDbMode()) {
+    localRemoveShare(shareId);
+    revalidatePath('/dashboard');
+    revalidatePath('/dashboard/paylasilanlar');
+    return { success: true, message: 'Paylaşım erişimi anında kaldırıldı.' };
+  }
+
+  const supabase = await createClient();
   const { data: share } = await supabase
     .from('shares')
     .select('owner_id, shared_with_user_id')
@@ -183,13 +216,11 @@ export async function removeShare(shareId: string): Promise<ActionResult> {
     return { success: false, error: 'Paylaşım kaydı bulunamadı.' };
   }
 
-  // Only owner or the recipient can delete the share
   if (share.owner_id !== user.id && share.shared_with_user_id !== user.id) {
     return { success: false, error: 'Bu paylaşımı kaldırma yetkiniz yok.' };
   }
 
   const { error } = await supabase.from('shares').delete().eq('id', shareId);
-
   if (error) {
     return { success: false, error: `Paylaşım kaldırılamadı: ${error.message}` };
   }
@@ -206,16 +237,16 @@ export interface SharedWithMeResult {
 }
 
 export async function listSharedWithMe(): Promise<SharedWithMeResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { folders: [], files: [], error: 'Oturum açmanız gerekiyor.' };
   }
 
-  // 1. Fetch all shares where current user is shared_with_user_id
+  if (isLocalDbMode()) {
+    return localListSharedWithMe(user.id);
+  }
+
+  const supabase = await createClient();
   const { data: shares, error } = await supabase
     .from('shares')
     .select('*, owner:profiles!shares_owner_id_fkey(*)')
@@ -231,7 +262,6 @@ export async function listSharedWithMe(): Promise<SharedWithMeResult> {
   const sharedFolders: Array<Folder & { shareInfo: Share }> = [];
   const sharedFiles: Array<FileItem & { shareInfo: Share }> = [];
 
-  // Fetch folder details
   if (folderShares.length > 0) {
     const folderIds = folderShares.map((s) => s.item_id);
     const { data: folders } = await supabase
@@ -250,7 +280,6 @@ export async function listSharedWithMe(): Promise<SharedWithMeResult> {
     }
   }
 
-  // Fetch file details
   if (fileShares.length > 0) {
     const fileIds = fileShares.map((s) => s.item_id);
     const { data: files } = await supabase

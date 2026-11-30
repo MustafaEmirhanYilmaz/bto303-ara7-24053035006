@@ -6,39 +6,51 @@ export async function middleware(request: NextRequest) {
     request,
   });
 
+  const pathname = request.nextUrl.pathname;
+
+  // Check local session cookie first
+  const localSession = request.cookies.get('mini_drive_session')?.value;
+
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const isLocalMode = !supabaseUrl || supabaseUrl.includes('placeholder');
 
-  if (!supabaseUrl || !supabaseKey) {
-    return supabaseResponse;
+  let hasUser = Boolean(localSession);
+
+  if (!isLocalMode && supabaseUrl && supabaseKey) {
+    try {
+      const supabase = createServerClient(supabaseUrl, supabaseKey, {
+        cookies: {
+          getAll() {
+            return request.cookies.getAll();
+          },
+          setAll(cookiesToSet) {
+            cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
+            supabaseResponse = NextResponse.next({
+              request,
+            });
+            cookiesToSet.forEach(({ name, value, options }) =>
+              supabaseResponse.cookies.set(name, value, options)
+            );
+          },
+        },
+      });
+
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      if (user) {
+        hasUser = true;
+      }
+    } catch {
+      // Supabase connection error fallback
+    }
   }
-
-  const supabase = createServerClient(supabaseUrl, supabaseKey, {
-    cookies: {
-      getAll() {
-        return request.cookies.getAll();
-      },
-      setAll(cookiesToSet) {
-        cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-        supabaseResponse = NextResponse.next({
-          request,
-        });
-        cookiesToSet.forEach(({ name, value, options }) =>
-          supabaseResponse.cookies.set(name, value, options)
-        );
-      },
-    },
-  });
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  const pathname = request.nextUrl.pathname;
 
   // Root redirect
   if (pathname === '/') {
-    if (user) {
+    if (hasUser) {
       return NextResponse.redirect(new URL('/dashboard', request.url));
     } else {
       return NextResponse.redirect(new URL('/giris', request.url));
@@ -47,14 +59,14 @@ export async function middleware(request: NextRequest) {
 
   // Auth pages (/giris, /kayit)
   if (pathname === '/giris' || pathname === '/kayit') {
-    if (user) {
+    if (hasUser) {
       return NextResponse.redirect(new URL('/dashboard', request.url));
     }
   }
 
   // Protected pages (/dashboard and subroutes)
   if (pathname.startsWith('/dashboard')) {
-    if (!user) {
+    if (!hasUser) {
       const url = new URL('/giris', request.url);
       url.searchParams.set('redirect', pathname);
       return NextResponse.redirect(url);

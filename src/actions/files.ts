@@ -10,6 +10,21 @@ import {
   validateUploadedFile,
 } from '@/lib/validation/file';
 import { revalidatePath } from 'next/cache';
+import { getCurrentUser } from '@/lib/auth/session';
+import {
+  isLocalDbMode,
+  localUploadFile,
+  localListFiles,
+  localGetFile,
+  localRenameFile,
+  localMoveFile,
+  localTrashFile,
+  localCheckFileAccess,
+  localCheckFolderAccess,
+  localGetStorageQuota,
+  localGetFolder,
+  localLogActivity,
+} from '@/lib/db/local-db';
 
 export async function uploadFile(formData: FormData): Promise<ActionResult<FileItem>> {
   const file = formData.get('file') as File | null;
@@ -19,16 +34,69 @@ export async function uploadFile(formData: FormData): Promise<ActionResult<FileI
     return { success: false, error: 'Lütfen bir dosya seçin.' };
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
-  // 1. Check folder permissions
+  // 1. Validate file size (3 MB limit)
+  if (file.size > MAX_FILE_SIZE_BYTES) {
+    return {
+      success: false,
+      error: `Dosya boyutu 3 MB sınırını aşamaz. (Seçilen: ${(file.size / (1024 * 1024)).toFixed(2)} MB)`,
+    };
+  }
+
+  // 2. Validate magic bytes and mime type
+  const validation = await validateUploadedFile(file);
+  if (!validation.valid || !validation.mimeType) {
+    return {
+      success: false,
+      error: validation.error || 'Dosya doğrulama hatası.',
+    };
+  }
+
+  // 3. Local SQLite Mode
+  if (isLocalDbMode()) {
+    let effectiveOwnerId = user.id;
+    if (folderId) {
+      const check = localCheckFolderAccess(folderId, user.id, 'editor');
+      if (!check.allowed) return { success: false, error: check.error || 'Yükleme yetkiniz yok.' };
+      const folder = localGetFolder(folderId);
+      if (folder) effectiveOwnerId = folder.owner_id;
+    }
+
+    const quota = localGetStorageQuota(effectiveOwnerId);
+    if (quota.usedBytes + file.size > TOTAL_QUOTA_BYTES) {
+      return {
+        success: false,
+        error: `Depolama kotası (20 MB) aşılıyor! Kalan alan: ${(quota.remainingBytes / (1024 * 1024)).toFixed(2)} MB.`,
+      };
+    }
+
+    const originalName = file.name;
+    const cleanName = sanitizeFileName(originalName);
+    const buffer = Buffer.from(await file.arrayBuffer());
+
+    const newFile = localUploadFile(
+      cleanName,
+      originalName,
+      validation.mimeType,
+      file.size,
+      effectiveOwnerId,
+      folderId,
+      buffer
+    );
+
+    localLogActivity(user.id, 'upload_file', 'file', newFile.id, cleanName);
+    revalidatePath('/dashboard');
+    if (folderId) revalidatePath(`/dashboard/klasor/${folderId}`);
+
+    return { success: true, message: 'Dosya başarıyla yüklendi.', data: newFile };
+  }
+
+  // Remote Supabase Mode
+  const supabase = await createClient();
   let effectiveOwnerId = user.id;
 
   if (folderId) {
@@ -48,15 +116,6 @@ export async function uploadFile(formData: FormData): Promise<ActionResult<FileI
     }
   }
 
-  // 2. Validate file size (3 MB limit)
-  if (file.size > MAX_FILE_SIZE_BYTES) {
-    return {
-      success: false,
-      error: `Dosya boyutu 3 MB sınırını aşamaz. (Seçilen: ${(file.size / (1024 * 1024)).toFixed(2)} MB)`,
-    };
-  }
-
-  // 3. Check storage quota of the effective owner (20 MB total)
   const { data: existingFiles } = await supabase
     .from('files')
     .select('size')
@@ -75,20 +134,9 @@ export async function uploadFile(formData: FormData): Promise<ActionResult<FileI
     };
   }
 
-  // 4. Validate magic bytes and mime type
-  const validation = await validateUploadedFile(file);
-  if (!validation.valid || !validation.mimeType) {
-    return {
-      success: false,
-      error: validation.error || 'Dosya doğrulama hatası.',
-    };
-  }
-
-  // 5. Sanitize file name & handle duplicate naming in the same folder
   const originalName = file.name;
   let cleanName = sanitizeFileName(originalName);
 
-  // Check if active file with exact same name exists in this folder
   let dupQuery = supabase
     .from('files')
     .select('id')
@@ -104,18 +152,15 @@ export async function uploadFile(formData: FormData): Promise<ActionResult<FileI
 
   const { data: duplicate } = await dupQuery.maybeSingle();
   if (duplicate) {
-    // Generate a non-colliding name: file (1).ext
     const extIndex = cleanName.lastIndexOf('.');
     const base = extIndex > -1 ? cleanName.substring(0, extIndex) : cleanName;
     const ext = extIndex > -1 ? cleanName.substring(extIndex) : '';
     cleanName = `${base} (${Date.now().toString().slice(-4)})${ext}`;
   }
 
-  // 6. Generate UUID-based private storage path
   const storageUuid = crypto.randomUUID();
   const storagePath = `${effectiveOwnerId}/${storageUuid}-${cleanName}`;
 
-  // 7. Upload to Supabase Storage (Private bucket)
   const fileBuffer = await file.arrayBuffer();
   const { error: storageError } = await supabase.storage
     .from('mini-drive-files')
@@ -131,7 +176,6 @@ export async function uploadFile(formData: FormData): Promise<ActionResult<FileI
     };
   }
 
-  // 8. Insert record in files table with atomic rollback on failure
   const { data: newFile, error: dbError } = await supabase
     .from('files')
     .insert({
@@ -149,7 +193,6 @@ export async function uploadFile(formData: FormData): Promise<ActionResult<FileI
     .single();
 
   if (dbError || !newFile) {
-    // ROLLBACK: Delete file from storage to avoid orphaned storage files!
     await supabase.storage.from('mini-drive-files').remove([storagePath]);
     return {
       success: false,
@@ -157,7 +200,6 @@ export async function uploadFile(formData: FormData): Promise<ActionResult<FileI
     };
   }
 
-  // 9. Log activity
   await supabase.from('activity_logs').insert({
     user_id: user.id,
     action: 'upload_file',
@@ -180,17 +222,22 @@ export async function uploadFile(formData: FormData): Promise<ActionResult<FileI
 export async function listFiles(
   folderId: string | null = null
 ): Promise<{ files: FileItem[]; error?: string }> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { files: [], error: 'Oturum açmanız gerekiyor.' };
   }
 
+  if (isLocalDbMode()) {
+    if (folderId) {
+      const access = localCheckFolderAccess(folderId, user.id, 'viewer');
+      if (!access.allowed) return { files: [], error: access.error };
+      return { files: localListFiles(user.id, folderId) };
+    }
+    return { files: localListFiles(user.id, null) };
+  }
+
+  const supabase = await createClient();
   if (folderId) {
-    // Check permission to view folder
     const permCheck = await checkFolderAccess(supabase, folderId, user.id, 'viewer');
     if (!permCheck.allowed) {
       return { files: [], error: permCheck.error };
@@ -208,7 +255,6 @@ export async function listFiles(
     }
     return { files: data || [] };
   } else {
-    // Root files owned by user
     const { data, error } = await supabase
       .from('files')
       .select('*, owner:profiles!files_owner_id_fkey(*)')
@@ -230,15 +276,25 @@ export async function getFile(fileId: string): Promise<{
   userPermission: 'owner' | 'editor' | 'viewer' | null;
   error?: string;
 }> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { file: null, signedUrl: null, userPermission: null, error: 'Oturum açmanız gerekiyor.' };
   }
 
+  if (isLocalDbMode()) {
+    const access = localCheckFileAccess(fileId, user.id, 'viewer');
+    if (!access.allowed) return { file: null, signedUrl: null, userPermission: null, error: access.error };
+    const file = localGetFile(fileId);
+    if (!file) return { file: null, signedUrl: null, userPermission: null, error: 'Dosya bulunamadı.' };
+
+    return {
+      file,
+      signedUrl: `/api/files/${file.id}/preview`,
+      userPermission: access.permission as any,
+    };
+  }
+
+  const supabase = await createClient();
   const permCheck = await checkFileAccess(supabase, fileId, user.id, 'viewer');
   if (!permCheck.allowed) {
     return { file: null, signedUrl: null, userPermission: null, error: permCheck.error || 'Erişim yetkiniz yok.' };
@@ -254,7 +310,6 @@ export async function getFile(fileId: string): Promise<{
     return { file: null, signedUrl: null, userPermission: null, error: 'Dosya bulunamadı.' };
   }
 
-  // Create temporary signed URL (valid for 10 minutes)
   const { data: signedData } = await supabase.storage
     .from('mini-drive-files')
     .createSignedUrl(file.storage_path, 600, {
@@ -273,15 +328,26 @@ export async function getFileDownloadUrl(fileId: string): Promise<{
   fileName: string | null;
   error?: string;
 }> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { downloadUrl: null, fileName: null, error: 'Oturum açmanız gerekiyor.' };
   }
 
+  if (isLocalDbMode()) {
+    const access = localCheckFileAccess(fileId, user.id, 'viewer');
+    if (!access.allowed) return { downloadUrl: null, fileName: null, error: access.error };
+    const file = localGetFile(fileId);
+    if (!file) return { downloadUrl: null, fileName: null, error: 'Dosya bulunamadı.' };
+
+    localLogActivity(user.id, 'download_file', 'file', fileId, file.name);
+
+    return {
+      downloadUrl: `/api/files/${file.id}/download`,
+      fileName: file.original_name || file.name,
+    };
+  }
+
+  const supabase = await createClient();
   const permCheck = await checkFileAccess(supabase, fileId, user.id, 'viewer');
   if (!permCheck.allowed) {
     return { downloadUrl: null, fileName: null, error: permCheck.error };
@@ -297,7 +363,6 @@ export async function getFileDownloadUrl(fileId: string): Promise<{
     return { downloadUrl: null, fileName: null, error: 'Dosya bulunamadı.' };
   }
 
-  // Log activity
   await supabase.from('activity_logs').insert({
     user_id: user.id,
     action: 'download_file',
@@ -330,15 +395,21 @@ export async function renameFile(fileId: string, newName: string): Promise<Actio
     return { success: false, error: 'Dosya adı boş olamaz.' };
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
+  if (isLocalDbMode()) {
+    const access = localCheckFileAccess(fileId, user.id, 'editor');
+    if (!access.allowed) return { success: false, error: access.error };
+    localRenameFile(fileId, cleanName);
+    localLogActivity(user.id, 'rename_file', 'file', fileId, cleanName);
+    revalidatePath('/dashboard');
+    return { success: true, message: 'Dosya başarıyla yeniden adlandırıldı.' };
+  }
+
+  const supabase = await createClient();
   const permCheck = await checkFileAccess(supabase, fileId, user.id, 'editor');
   if (!permCheck.allowed) {
     return { success: false, error: permCheck.error || 'Dosyayı yeniden adlandırma yetkiniz yok.' };
@@ -354,7 +425,6 @@ export async function renameFile(fileId: string, newName: string): Promise<Actio
     return { success: false, error: 'Dosya bulunamadı.' };
   }
 
-  // Duplicate check in same folder
   let dupQuery = supabase
     .from('files')
     .select('id')
@@ -400,22 +470,30 @@ export async function renameFile(fileId: string, newName: string): Promise<Actio
 }
 
 export async function moveFile(fileId: string, targetFolderId: string | null): Promise<ActionResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
-  // Check file edit permission
+  if (isLocalDbMode()) {
+    const access = localCheckFileAccess(fileId, user.id, 'editor');
+    if (!access.allowed) return { success: false, error: access.error };
+    if (targetFolderId) {
+      const tAccess = localCheckFolderAccess(targetFolderId, user.id, 'editor');
+      if (!tAccess.allowed) return { success: false, error: 'Hedef klasöre taşıma izniniz yok.' };
+    }
+    localMoveFile(fileId, targetFolderId);
+    localLogActivity(user.id, 'move_file', 'file', fileId);
+    revalidatePath('/dashboard');
+    return { success: true, message: 'Dosya başarıyla taşındı.' };
+  }
+
+  const supabase = await createClient();
   const permCheck = await checkFileAccess(supabase, fileId, user.id, 'editor');
   if (!permCheck.allowed) {
     return { success: false, error: permCheck.error || 'Dosyayı taşıma yetkiniz yok.' };
   }
 
-  // Check target folder permission
   if (targetFolderId) {
     const targetCheck = await checkFolderAccess(supabase, targetFolderId, user.id, 'editor');
     if (!targetCheck.allowed) {
@@ -437,7 +515,6 @@ export async function moveFile(fileId: string, targetFolderId: string | null): P
     return { success: false, error: 'Dosya bulunamadı.' };
   }
 
-  // Check duplicate in target
   let dupQuery = supabase
     .from('files')
     .select('id')
@@ -483,16 +560,24 @@ export async function moveFile(fileId: string, targetFolderId: string | null): P
 }
 
 export async function trashFile(fileId: string): Promise<ActionResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
-  // ONLY OWNER can trash
+  if (isLocalDbMode()) {
+    const access = localCheckFileAccess(fileId, user.id, 'owner');
+    if (!access.allowed || !access.isOwner) {
+      return { success: false, error: 'Dosyayı yalnızca sahibi çöp kutusuna taşıyabilir.' };
+    }
+    localTrashFile(fileId);
+    localLogActivity(user.id, 'trash_file', 'file', fileId);
+    revalidatePath('/dashboard');
+    revalidatePath('/dashboard/cop-kutusu');
+    return { success: true, message: 'Dosya çöp kutusuna taşındı.' };
+  }
+
+  const supabase = await createClient();
   const permCheck = await checkFileAccess(supabase, fileId, user.id, 'owner');
   if (!permCheck.allowed || !permCheck.isOwner) {
     return { success: false, error: 'Dosyayı yalnızca sahibi çöp kutusuna taşıyabilir.' };

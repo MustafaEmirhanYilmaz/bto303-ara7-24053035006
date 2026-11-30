@@ -4,6 +4,12 @@ import { createClient } from '@/lib/supabase/server';
 import { ActionResult } from '@/types';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
+import {
+  isLocalDbMode,
+  localAuthenticate,
+  localRegister,
+} from '@/lib/db/local-db';
+import { setLocalSession, clearLocalSession } from '@/lib/auth/session';
 
 export async function loginUser(prevState: unknown, formData: FormData): Promise<ActionResult> {
   const email = (formData.get('email') as string)?.trim().toLowerCase();
@@ -13,8 +19,19 @@ export async function loginUser(prevState: unknown, formData: FormData): Promise
     return { success: false, error: 'E-posta ve şifre zorunludur.' };
   }
 
-  const supabase = await createClient();
+  // Local SQLite Mode
+  if (isLocalDbMode()) {
+    const user = localAuthenticate(email, password);
+    if (!user) {
+      return { success: false, error: 'E-posta adresi veya şifre hatalı.' };
+    }
+    await setLocalSession(user.id);
+    revalidatePath('/', 'layout');
+    redirect('/dashboard');
+  }
 
+  // Remote Supabase Mode
+  const supabase = await createClient();
   const { error } = await supabase.auth.signInWithPassword({
     email,
     password,
@@ -59,8 +76,20 @@ export async function registerUser(prevState: unknown, formData: FormData): Prom
     return { success: false, error: 'Şifreler birbiriyle eşleşmiyor.' };
   }
 
-  const supabase = await createClient();
+  // Local SQLite Mode
+  if (isLocalDbMode()) {
+    try {
+      const user = localRegister(email, password, fullName);
+      await setLocalSession(user.id);
+      revalidatePath('/', 'layout');
+      redirect('/dashboard');
+    } catch (err) {
+      return { success: false, error: (err as Error).message };
+    }
+  }
 
+  // Remote Supabase Mode
+  const supabase = await createClient();
   const { data, error } = await supabase.auth.signUp({
     email,
     password,
@@ -78,7 +107,6 @@ export async function registerUser(prevState: unknown, formData: FormData): Prom
     return { success: false, error: `Kayıt başarısız: ${error.message}` };
   }
 
-  // Ensure profile is inserted if trigger is delayed
   if (data.user) {
     await supabase.from('profiles').upsert({
       id: data.user.id,
@@ -93,8 +121,17 @@ export async function registerUser(prevState: unknown, formData: FormData): Prom
 }
 
 export async function logoutUser(): Promise<void> {
-  const supabase = await createClient();
-  await supabase.auth.signOut();
+  await clearLocalSession();
+
+  if (!isLocalDbMode()) {
+    try {
+      const supabase = await createClient();
+      await supabase.auth.signOut();
+    } catch {
+      // ignore
+    }
+  }
+
   revalidatePath('/', 'layout');
   redirect('/giris');
 }

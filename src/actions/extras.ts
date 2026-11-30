@@ -5,21 +5,38 @@ import { ActionResult, ActivityLog, FileItem, Folder, ItemType, PublicLink } fro
 import { checkFileAccess, checkFolderAccess } from '@/lib/permissions';
 import { revalidatePath } from 'next/cache';
 import crypto from 'crypto';
+import { getCurrentUser } from '@/lib/auth/session';
+import {
+  isLocalDbMode,
+  localToggleStar,
+  localListStarred,
+  localListRecent,
+  localSearch,
+  localCreatePublicLink,
+  localGetPublicItem,
+  localRevokePublicLink,
+  localCheckFolderAccess,
+  localCheckFileAccess,
+} from '@/lib/db/local-db';
 
 export async function toggleStar(
   itemType: ItemType,
   itemId: string,
   isStarred: boolean
 ): Promise<ActionResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
+  if (isLocalDbMode()) {
+    localToggleStar(itemType, itemId, isStarred);
+    revalidatePath('/dashboard');
+    revalidatePath('/dashboard/yildizlilar');
+    return { success: true, message: isStarred ? 'Yıldızlılara eklendi.' : 'Yıldızlılardan kaldırıldı.' };
+  }
+
+  const supabase = await createClient();
   const table = itemType === 'folder' ? 'folders' : 'files';
   const { error } = await supabase
     .from(table)
@@ -41,15 +58,16 @@ export async function listStarredItems(): Promise<{
   files: FileItem[];
   error?: string;
 }> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { folders: [], files: [], error: 'Oturum açmanız gerekiyor.' };
   }
 
+  if (isLocalDbMode()) {
+    return localListStarred(user.id);
+  }
+
+  const supabase = await createClient();
   const { data: folders } = await supabase
     .from('folders')
     .select('*, owner:profiles!folders_owner_id_fkey(*)')
@@ -76,15 +94,16 @@ export async function listRecentItems(): Promise<{
   activities: (ActivityLog & { file?: FileItem; folder?: Folder })[];
   error?: string;
 }> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { activities: [], error: 'Oturum açmanız gerekiyor.' };
   }
 
+  if (isLocalDbMode()) {
+    return localListRecent(user.id);
+  }
+
+  const supabase = await createClient();
   const { data: logs, error } = await supabase
     .from('activity_logs')
     .select('*')
@@ -96,7 +115,6 @@ export async function listRecentItems(): Promise<{
     return { activities: [], error: error?.message };
   }
 
-  // Deduplicate by item_id to show distinct recently interacted items
   const seenItems = new Set<string>();
   const distinctLogs: ActivityLog[] = [];
 
@@ -107,7 +125,6 @@ export async function listRecentItems(): Promise<{
     }
   }
 
-  // Fetch corresponding items to verify they still exist and are not deleted
   const fileIds = distinctLogs.filter((l) => l.item_type === 'file').map((l) => l.item_id);
   const folderIds = distinctLogs.filter((l) => l.item_type === 'folder').map((l) => l.item_id);
 
@@ -127,7 +144,7 @@ export async function listRecentItems(): Promise<{
     .map((log) => {
       const file = files?.find((f) => f.id === log.item_id);
       const folder = folders?.find((f) => f.id === log.item_id);
-      if (!file && !folder) return null; // Item was deleted
+      if (!file && !folder) return null;
       return {
         ...log,
         file,
@@ -149,16 +166,16 @@ export async function searchItems(query: string): Promise<{
     return { folders: [], files: [] };
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { folders: [], files: [], error: 'Oturum açmanız gerekiyor.' };
   }
 
-  // 1. Search user's own items
+  if (isLocalDbMode()) {
+    return localSearch(user.id, clean);
+  }
+
+  const supabase = await createClient();
   const { data: ownFolders } = await supabase
     .from('folders')
     .select('*, owner:profiles!folders_owner_id_fkey(*)')
@@ -173,7 +190,6 @@ export async function searchItems(query: string): Promise<{
     .is('deleted_at', null)
     .ilike('name', `%${clean}%`);
 
-  // 2. Search shared items
   const { data: shares } = await supabase
     .from('shares')
     .select('item_type, item_id')
@@ -204,7 +220,6 @@ export async function searchItems(query: string): Promise<{
     sharedFiles = data || [];
   }
 
-  // Combine and deduplicate
   const allFolders = [...(ownFolders || []), ...sharedFolders].filter(
     (f, idx, arr) => arr.findIndex((x) => x.id === f.id) === idx
   );
@@ -223,16 +238,31 @@ export async function createPublicLink(
   itemId: string,
   expiresInHours = 72
 ): Promise<ActionResult<PublicLink & { publicUrl: string }>> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
-  // User must be owner
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
+
+  if (isLocalDbMode()) {
+    if (itemType === 'folder') {
+      const check = localCheckFolderAccess(itemId, user.id, 'owner');
+      if (!check.isOwner) return { success: false, error: 'Yalnızca sahip bağlantı paylaşımı oluşturabilir.' };
+    } else {
+      const check = localCheckFileAccess(itemId, user.id, 'owner');
+      if (!check.isOwner) return { success: false, error: 'Yalnızca sahip bağlantı paylaşımı oluşturabilir.' };
+    }
+
+    const link = localCreatePublicLink(user.id, itemType, itemId, expiresInHours);
+    return {
+      success: true,
+      message: 'Genel paylaşım bağlantısı oluşturuldu (Salt okunur).',
+      data: { ...link, publicUrl: `${appUrl}/share/${link.token}` },
+    };
+  }
+
+  const supabase = await createClient();
   if (itemType === 'folder') {
     const perm = await checkFolderAccess(supabase, itemId, user.id, 'owner');
     if (!perm.isOwner) return { success: false, error: 'Yalnızca sahip bağlantı paylaşımı oluşturabilir.' };
@@ -241,7 +271,6 @@ export async function createPublicLink(
     if (!perm.isOwner) return { success: false, error: 'Yalnızca sahip bağlantı paylaşımı oluşturabilir.' };
   }
 
-  // Generate random crypto token
   const token = crypto.randomBytes(24).toString('hex');
   const expiresAt = new Date(Date.now() + expiresInHours * 60 * 60 * 1000).toISOString();
 
@@ -263,7 +292,6 @@ export async function createPublicLink(
     return { success: false, error: `Bağlantı oluşturulamadı: ${error?.message}` };
   }
 
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
   const publicUrl = `${appUrl}/share/${token}`;
 
   return {
@@ -274,15 +302,17 @@ export async function createPublicLink(
 }
 
 export async function revokePublicLink(linkId: string): Promise<ActionResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
+  if (isLocalDbMode()) {
+    localRevokePublicLink(linkId, user.id);
+    return { success: true, message: 'Paylaşım bağlantısı iptal edildi. Erişim anında durduruldu.' };
+  }
+
+  const supabase = await createClient();
   const { error } = await supabase
     .from('public_links')
     .update({ is_active: false })
@@ -306,8 +336,11 @@ export async function getPublicItem(token: string): Promise<{
   downloadUrl?: string;
   error?: string;
 }> {
-  const supabase = await createClient();
+  if (isLocalDbMode()) {
+    return localGetPublicItem(token);
+  }
 
+  const supabase = await createClient();
   const { data: link, error } = await supabase
     .from('public_links')
     .select('*')
@@ -335,7 +368,6 @@ export async function getPublicItem(token: string): Promise<{
       return { link: null, error: 'Paylaşılan dosya bulunamadı veya silinmiş.' };
     }
 
-    // Generate short-lived signed URL for preview (10 mins) and download
     const { data: previewData } = await supabase.storage
       .from('mini-drive-files')
       .createSignedUrl(file.storage_path, 600);
@@ -353,7 +385,6 @@ export async function getPublicItem(token: string): Promise<{
       downloadUrl: downloadData?.signedUrl || undefined,
     };
   } else {
-    // Shared folder
     const { data: folder } = await supabase
       .from('folders')
       .select('*, owner:profiles!folders_owner_id_fkey(*)')

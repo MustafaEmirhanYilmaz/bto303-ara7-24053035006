@@ -3,6 +3,14 @@
 import { createClient } from '@/lib/supabase/server';
 import { ActionResult, FileItem, Folder } from '@/types';
 import { revalidatePath } from 'next/cache';
+import { getCurrentUser } from '@/lib/auth/session';
+import {
+  isLocalDbMode,
+  localListTrash,
+  localRestoreItem,
+  localPermanentlyDeleteItem,
+  localEmptyTrash,
+} from '@/lib/db/local-db';
 
 export interface TrashListResult {
   folders: Folder[];
@@ -11,16 +19,16 @@ export interface TrashListResult {
 }
 
 export async function listTrash(): Promise<TrashListResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { folders: [], files: [], error: 'Oturum açmanız gerekiyor.' };
   }
 
-  // Only list items owned by user that are in trash
+  if (isLocalDbMode()) {
+    return localListTrash(user.id);
+  }
+
+  const supabase = await createClient();
   const { data: folders, error: folderError } = await supabase
     .from('folders')
     .select('*, owner:profiles!folders_owner_id_fkey(*)')
@@ -53,15 +61,23 @@ export async function restoreItem(
   type: 'file' | 'folder',
   id: string
 ): Promise<ActionResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
+  if (isLocalDbMode()) {
+    try {
+      localRestoreItem(type, id, user.id);
+      revalidatePath('/dashboard');
+      revalidatePath('/dashboard/cop-kutusu');
+      return { success: true, message: 'Öğe başarıyla geri yüklendi.' };
+    } catch (err) {
+      return { success: false, error: (err as Error).message };
+    }
+  }
+
+  const supabase = await createClient();
   if (type === 'file') {
     const { data: file } = await supabase
       .from('files')
@@ -76,7 +92,6 @@ export async function restoreItem(
 
     let targetFolderId = file.folder_id;
 
-    // If original parent folder is deleted or missing, fallback to Root
     if (targetFolderId) {
       const { data: parent } = await supabase
         .from('folders')
@@ -111,7 +126,6 @@ export async function restoreItem(
       created_at: new Date().toISOString(),
     });
   } else {
-    // Folder restore
     const { data: folder } = await supabase
       .from('folders')
       .select('parent_id, name, owner_id')
@@ -137,7 +151,6 @@ export async function restoreItem(
       }
     }
 
-    // Restore folder
     const { error } = await supabase
       .from('folders')
       .update({
@@ -151,7 +164,6 @@ export async function restoreItem(
       return { success: false, error: `Klasör geri yüklenemedi: ${error.message}` };
     }
 
-    // Also restore immediate children folders and files
     await supabase
       .from('folders')
       .update({ deleted_at: null })
@@ -181,15 +193,23 @@ export async function permanentlyDeleteItem(
   type: 'file' | 'folder',
   id: string
 ): Promise<ActionResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
+  if (isLocalDbMode()) {
+    try {
+      localPermanentlyDeleteItem(type, id, user.id);
+      revalidatePath('/dashboard');
+      revalidatePath('/dashboard/cop-kutusu');
+      return { success: true, message: 'Öğe kalıcı olarak silindi ve depolama alanı güncellendi.' };
+    } catch (err) {
+      return { success: false, error: (err as Error).message };
+    }
+  }
+
+  const supabase = await createClient();
   if (type === 'file') {
     const { data: file } = await supabase
       .from('files')
@@ -202,22 +222,18 @@ export async function permanentlyDeleteItem(
       return { success: false, error: 'Dosya bulunamadı veya yetkiniz yok.' };
     }
 
-    // 1. Delete from Supabase Storage
     if (file.storage_path) {
       await supabase.storage.from('mini-drive-files').remove([file.storage_path]);
     }
 
-    // 2. Delete shares & public links
     await supabase.from('shares').delete().eq('item_type', 'file').eq('item_id', id);
     await supabase.from('public_links').delete().eq('item_type', 'file').eq('item_id', id);
 
-    // 3. Delete database record
     const { error } = await supabase.from('files').delete().eq('id', id);
     if (error) {
       return { success: false, error: `Dosya silinemedi: ${error.message}` };
     }
   } else {
-    // Permanently delete folder and all nested items
     const { data: folder } = await supabase
       .from('folders')
       .select('id, name')
@@ -229,7 +245,6 @@ export async function permanentlyDeleteItem(
       return { success: false, error: 'Klasör bulunamadı veya yetkiniz yok.' };
     }
 
-    // Collect all recursive subfolders
     const folderIds = [id];
     const queue = [id];
 
@@ -248,13 +263,11 @@ export async function permanentlyDeleteItem(
       }
     }
 
-    // Find all files in these folders
     const { data: nestedFiles } = await supabase
       .from('files')
       .select('id, storage_path')
       .in('folder_id', folderIds);
 
-    // Remove storage objects
     if (nestedFiles && nestedFiles.length > 0) {
       const paths = nestedFiles.map((f) => f.storage_path).filter(Boolean);
       if (paths.length > 0) {
@@ -266,7 +279,6 @@ export async function permanentlyDeleteItem(
       await supabase.from('files').delete().in('id', fileIds);
     }
 
-    // Delete folder shares and records
     await supabase.from('shares').delete().eq('item_type', 'folder').in('item_id', folderIds);
     await supabase.from('public_links').delete().eq('item_type', 'folder').in('item_id', folderIds);
     await supabase.from('folders').delete().in('id', folderIds);
@@ -278,16 +290,23 @@ export async function permanentlyDeleteItem(
 }
 
 export async function emptyTrash(): Promise<ActionResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
-  // 1. Get all trashed files of user
+  if (isLocalDbMode()) {
+    try {
+      localEmptyTrash(user.id);
+      revalidatePath('/dashboard');
+      revalidatePath('/dashboard/cop-kutusu');
+      return { success: true, message: 'Çöp kutusu tamamen boşaltıldı ve depolama kotası güncellendi.' };
+    } catch (err) {
+      return { success: false, error: (err as Error).message };
+    }
+  }
+
+  const supabase = await createClient();
   const { data: trashedFiles } = await supabase
     .from('files')
     .select('id, storage_path')
@@ -305,7 +324,6 @@ export async function emptyTrash(): Promise<ActionResult> {
     await supabase.from('files').delete().in('id', fileIds);
   }
 
-  // 2. Get all trashed folders of user
   const { data: trashedFolders } = await supabase
     .from('folders')
     .select('id')

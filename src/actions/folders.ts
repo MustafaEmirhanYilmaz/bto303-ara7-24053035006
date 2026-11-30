@@ -5,6 +5,18 @@ import { ActionResult, BreadcrumbItem, Folder } from '@/types';
 import { sanitizeFolderName } from '@/lib/utils/format';
 import { checkFolderAccess } from '@/lib/permissions';
 import { revalidatePath } from 'next/cache';
+import { getCurrentUser } from '@/lib/auth/session';
+import {
+  isLocalDbMode,
+  localCreateFolder,
+  localGetFolder,
+  localListFolders,
+  localRenameFolder,
+  localMoveFolder,
+  localTrashFolder,
+  localCheckFolderAccess,
+  localLogActivity,
+} from '@/lib/db/local-db';
 
 export async function createFolder(
   name: string,
@@ -18,16 +30,31 @@ export async function createFolder(
     return { success: false, error: 'Klasör adı en fazla 80 karakter olabilir.' };
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
-  // 1. Permission check on parent folder if specified
+  if (isLocalDbMode()) {
+    try {
+      let effectiveOwnerId = user.id;
+      if (parentId) {
+        const check = localCheckFolderAccess(parentId, user.id, 'editor');
+        if (!check.allowed) return { success: false, error: check.error || 'Yetkiniz yok.' };
+        const parent = localGetFolder(parentId);
+        if (parent) effectiveOwnerId = parent.owner_id;
+      }
+      const newFolder = localCreateFolder(cleanName, effectiveOwnerId, parentId);
+      localLogActivity(user.id, 'create_folder', 'folder', newFolder.id, cleanName);
+      revalidatePath('/dashboard');
+      if (parentId) revalidatePath(`/dashboard/klasor/${parentId}`);
+      return { success: true, message: 'Klasör başarıyla oluşturuldu.', data: newFolder };
+    } catch (err) {
+      return { success: false, error: (err as Error).message };
+    }
+  }
+
+  const supabase = await createClient();
   let effectiveOwnerId = user.id;
 
   if (parentId) {
@@ -36,7 +63,6 @@ export async function createFolder(
       return { success: false, error: permCheck.error || 'Bu klasörde yeni klasör oluşturma yetkiniz yok.' };
     }
 
-    // Inherit the owner of the parent folder to keep the shared space consistent
     const { data: parentFolder } = await supabase
       .from('folders')
       .select('owner_id')
@@ -48,7 +74,6 @@ export async function createFolder(
     }
   }
 
-  // 2. Duplicate folder check in same parent
   let duplicateQuery = supabase
     .from('folders')
     .select('id')
@@ -63,12 +88,10 @@ export async function createFolder(
   }
 
   const { data: existing } = await duplicateQuery.maybeSingle();
-
   if (existing) {
     return { success: false, error: 'Bu konumda aynı isimde bir klasör zaten mevcut.' };
   }
 
-  // 3. Insert folder
   const { data: newFolder, error } = await supabase
     .from('folders')
     .insert({
@@ -85,7 +108,6 @@ export async function createFolder(
     return { success: false, error: `Klasör oluşturulamadı: ${error?.message || 'Bilinmeyen hata'}` };
   }
 
-  // 4. Log activity
   await supabase.from('activity_logs').insert({
     user_id: user.id,
     action: 'create_folder',
@@ -107,16 +129,44 @@ export async function getFolder(folderId: string): Promise<{
   userPermission: 'owner' | 'editor' | 'viewer' | null;
   error?: string;
 }> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { folder: null, breadcrumbs: [], userPermission: null, error: 'Oturum açmanız gerekiyor.' };
   }
 
-  // Check access
+  if (isLocalDbMode()) {
+    const access = localCheckFolderAccess(folderId, user.id, 'viewer');
+    if (!access.allowed) {
+      return { folder: null, breadcrumbs: [], userPermission: null, error: access.error };
+    }
+    const folder = localGetFolder(folderId);
+    if (!folder) {
+      return { folder: null, breadcrumbs: [], userPermission: null, error: 'Klasör bulunamadı.' };
+    }
+
+    const breadcrumbs: BreadcrumbItem[] = [{ id: folder.id, name: folder.name }];
+    let curr = folder.parent_id;
+    let depth = 0;
+    while (curr && depth < 20) {
+      const p = localGetFolder(curr);
+      if (p) {
+        breadcrumbs.unshift({ id: p.id, name: p.name });
+        curr = p.parent_id;
+      } else {
+        break;
+      }
+      depth++;
+    }
+    breadcrumbs.unshift({ id: null, name: 'Ana Sayfa' });
+
+    return {
+      folder,
+      breadcrumbs,
+      userPermission: access.permission as any,
+    };
+  }
+
+  const supabase = await createClient();
   const permCheck = await checkFolderAccess(supabase, folderId, user.id, 'viewer');
   if (!permCheck.allowed) {
     return { folder: null, breadcrumbs: [], userPermission: null, error: permCheck.error || 'Erişim yetkiniz yok.' };
@@ -132,7 +182,6 @@ export async function getFolder(folderId: string): Promise<{
     return { folder: null, breadcrumbs: [], userPermission: null, error: 'Klasör bulunamadı.' };
   }
 
-  // Build breadcrumbs recursively
   const breadcrumbs: BreadcrumbItem[] = [{ id: folder.id, name: folder.name }];
   let currentParentId = folder.parent_id;
   let depth = 0;
@@ -153,7 +202,6 @@ export async function getFolder(folderId: string): Promise<{
     depth++;
   }
 
-  // Always prepend Root
   breadcrumbs.unshift({ id: null, name: 'Ana Sayfa' });
 
   return {
@@ -166,17 +214,22 @@ export async function getFolder(folderId: string): Promise<{
 export async function listFolders(
   parentId: string | null = null
 ): Promise<{ folders: Folder[]; error?: string }> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { folders: [], error: 'Oturum açmanız gerekiyor.' };
   }
 
+  if (isLocalDbMode()) {
+    if (parentId) {
+      const access = localCheckFolderAccess(parentId, user.id, 'viewer');
+      if (!access.allowed) return { folders: [], error: access.error };
+      return { folders: localListFolders(user.id, parentId) };
+    }
+    return { folders: localListFolders(user.id, null) };
+  }
+
+  const supabase = await createClient();
   if (parentId) {
-    // Check permission to view parent
     const permCheck = await checkFolderAccess(supabase, parentId, user.id, 'viewer');
     if (!permCheck.allowed) {
       return { folders: [], error: permCheck.error };
@@ -194,7 +247,6 @@ export async function listFolders(
     }
     return { folders: data || [] };
   } else {
-    // Root level: only list user's own root folders
     const { data, error } = await supabase
       .from('folders')
       .select('*, owner:profiles!folders_owner_id_fkey(*)')
@@ -216,21 +268,26 @@ export async function renameFolder(folderId: string, newName: string): Promise<A
     return { success: false, error: 'Klasör adı boş olamaz.' };
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
+  if (isLocalDbMode()) {
+    const access = localCheckFolderAccess(folderId, user.id, 'editor');
+    if (!access.allowed) return { success: false, error: access.error };
+    localRenameFolder(folderId, cleanName);
+    localLogActivity(user.id, 'rename_folder', 'folder', folderId, cleanName);
+    revalidatePath('/dashboard');
+    return { success: true, message: 'Klasör başarıyla yeniden adlandırıldı.' };
+  }
+
+  const supabase = await createClient();
   const permCheck = await checkFolderAccess(supabase, folderId, user.id, 'editor');
   if (!permCheck.allowed) {
     return { success: false, error: permCheck.error || 'Klasörü yeniden adlandırma yetkiniz yok.' };
   }
 
-  // Fetch current folder parent
   const { data: currFolder } = await supabase
     .from('folders')
     .select('parent_id, owner_id')
@@ -241,7 +298,6 @@ export async function renameFolder(folderId: string, newName: string): Promise<A
     return { success: false, error: 'Klasör bulunamadı.' };
   }
 
-  // Duplicate check
   let dupQuery = supabase
     .from('folders')
     .select('id')
@@ -287,27 +343,46 @@ export async function renameFolder(folderId: string, newName: string): Promise<A
 }
 
 export async function moveFolder(folderId: string, targetParentId: string | null): Promise<ActionResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
-  // 1. Check permission on the folder to be moved (editor or owner)
+  if (isLocalDbMode()) {
+    const access = localCheckFolderAccess(folderId, user.id, 'editor');
+    if (!access.allowed) return { success: false, error: access.error };
+    if (folderId === targetParentId) return { success: false, error: 'Bir klasör kendi içine taşınamaz.' };
+
+    if (targetParentId) {
+      let curr = targetParentId;
+      let depth = 0;
+      while (curr && depth < 30) {
+        if (curr === folderId) return { success: false, error: 'Bir klasör kendi alt klasörlerinden birine taşınamaz.' };
+        const p = localGetFolder(curr);
+        if (!p || !p.parent_id) break;
+        curr = p.parent_id;
+        depth++;
+      }
+      const tAccess = localCheckFolderAccess(targetParentId, user.id, 'editor');
+      if (!tAccess.allowed) return { success: false, error: 'Hedef klasöre taşıma izniniz yok.' };
+    }
+
+    localMoveFolder(folderId, targetParentId);
+    localLogActivity(user.id, 'move_folder', 'folder', folderId);
+    revalidatePath('/dashboard');
+    return { success: true, message: 'Klasör başarıyla taşındı.' };
+  }
+
+  const supabase = await createClient();
   const permCheck = await checkFolderAccess(supabase, folderId, user.id, 'editor');
   if (!permCheck.allowed) {
     return { success: false, error: permCheck.error || 'Klasörü taşıma yetkiniz yok.' };
   }
 
-  // 2. Prevent moving folder into itself
   if (folderId === targetParentId) {
     return { success: false, error: 'Bir klasör kendi içine taşınamaz.' };
   }
 
-  // 3. Prevent cycle: targetParentId cannot be a descendant of folderId!
   if (targetParentId) {
     let curr = targetParentId;
     let depth = 0;
@@ -325,19 +400,16 @@ export async function moveFolder(folderId: string, targetParentId: string | null
       depth++;
     }
 
-    // 4. Check permission on destination folder (editor or owner)
     const targetPerm = await checkFolderAccess(supabase, targetParentId, user.id, 'editor');
     if (!targetPerm.allowed) {
       return { success: false, error: 'Hedef klasöre taşıma yetkiniz bulunmuyor.' };
     }
   } else {
-    // Moving to root: only the owner of the folder can move to their root
     if (!permCheck.isOwner) {
       return { success: false, error: 'Yalnızca klasör sahibi klasörü kendi ana dizinine taşıyabilir.' };
     }
   }
 
-  // 5. Check duplicate in target parent
   const { data: currFolder } = await supabase
     .from('folders')
     .select('name, owner_id')
@@ -367,7 +439,6 @@ export async function moveFolder(folderId: string, targetParentId: string | null
     return { success: false, error: 'Hedef klasörde aynı isimde bir klasör zaten mevcut.' };
   }
 
-  // 6. Update folder
   const { error } = await supabase
     .from('folders')
     .update({
@@ -394,24 +465,30 @@ export async function moveFolder(folderId: string, targetParentId: string | null
 }
 
 export async function trashFolder(folderId: string): Promise<ActionResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
-  // ONLY OWNER can trash
+  if (isLocalDbMode()) {
+    const access = localCheckFolderAccess(folderId, user.id, 'owner');
+    if (!access.allowed || !access.isOwner) {
+      return { success: false, error: 'Klasörü yalnızca sahibi çöp kutusuna taşıyabilir.' };
+    }
+    localTrashFolder(folderId);
+    localLogActivity(user.id, 'trash_folder', 'folder', folderId);
+    revalidatePath('/dashboard');
+    revalidatePath('/dashboard/cop-kutusu');
+    return { success: true, message: 'Klasör ve içerikleri çöp kutusuna taşındı.' };
+  }
+
+  const supabase = await createClient();
   const permCheck = await checkFolderAccess(supabase, folderId, user.id, 'owner');
   if (!permCheck.allowed || !permCheck.isOwner) {
     return { success: false, error: 'Klasörü yalnızca sahibi çöp kutusuna taşıyabilir.' };
   }
 
   const now = new Date().toISOString();
-
-  // Find all recursive subfolder IDs to cascade soft-delete
   const folderIdsToTrash = [folderId];
   const queue = [folderId];
 
@@ -431,19 +508,16 @@ export async function trashFolder(folderId: string): Promise<ActionResult> {
     }
   }
 
-  // Soft-delete all subfolders
   await supabase
     .from('folders')
     .update({ deleted_at: now })
     .in('id', folderIdsToTrash);
 
-  // Soft-delete all files in these folders
   await supabase
     .from('files')
     .update({ deleted_at: now })
     .in('folder_id', folderIdsToTrash);
 
-  // Log activity
   await supabase.from('activity_logs').insert({
     user_id: user.id,
     action: 'trash_folder',

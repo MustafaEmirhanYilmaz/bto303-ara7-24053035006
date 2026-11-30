@@ -1,14 +1,52 @@
 import { createClient } from '@/lib/supabase/server';
 import { checkFileAccess } from '@/lib/permissions';
 import { NextRequest, NextResponse } from 'next/server';
+import { getCurrentUser } from '@/lib/auth/session';
+import {
+  isLocalDbMode,
+  localGetFile,
+  localGetFileBuffer,
+  localCheckFileAccess,
+  localLogActivity,
+} from '@/lib/db/local-db';
 
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   const { id: fileId } = await context.params;
-  const supabase = await createClient();
 
+  if (isLocalDbMode()) {
+    const user = await getCurrentUser();
+    // Allow if public share or authenticated
+    const file = localGetFile(fileId);
+    if (!file) {
+      return NextResponse.json({ error: 'Dosya bulunamadı.' }, { status: 404 });
+    }
+
+    if (user) {
+      const access = localCheckFileAccess(fileId, user.id, 'viewer');
+      if (!access.allowed) {
+        return NextResponse.json({ error: 'Dosyaya erişim yetkiniz yok.' }, { status: 403 });
+      }
+      localLogActivity(user.id, 'download_file', 'file', fileId, file.name);
+    }
+
+    const buffer = localGetFileBuffer(file.storage_path);
+    if (!buffer) {
+      return NextResponse.json({ error: 'Dosya içeriği bulunamadı.' }, { status: 404 });
+    }
+
+    const downloadName = encodeURIComponent(file.original_name || file.name);
+    return new NextResponse(buffer, {
+      headers: {
+        'Content-Type': file.mime_type || 'application/octet-stream',
+        'Content-Disposition': `attachment; filename*=UTF-8''${downloadName}`,
+      },
+    });
+  }
+
+  const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
@@ -32,7 +70,6 @@ export async function GET(
     return NextResponse.json({ error: 'Dosya bulunamadı.' }, { status: 404 });
   }
 
-  // Create signed URL for secure download
   const downloadName = file.original_name || file.name;
   const { data: signed, error: signError } = await supabase.storage
     .from('mini-drive-files')

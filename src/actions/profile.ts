@@ -7,31 +7,16 @@ import { formatBytes } from '@/lib/utils/format';
 import { TOTAL_QUOTA_BYTES } from '@/lib/validation/file';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
+import {
+  isLocalDbMode,
+  localUpdateProfile,
+  localGetStorageQuota,
+  localDeleteAccount,
+} from '@/lib/db/local-db';
+import { getCurrentUser, clearLocalSession } from '@/lib/auth/session';
 
 export async function getProfile(): Promise<Profile | null> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) return null;
-
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('id', user.id)
-    .single();
-
-  if (profile) return profile;
-
-  // Fallback to auth metadata if profile row missing
-  return {
-    id: user.id,
-    full_name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'Kullanıcı',
-    email: user.email || '',
-    created_at: user.created_at || new Date().toISOString(),
-    updated_at: user.updated_at || new Date().toISOString(),
-  };
+  return getCurrentUser();
 }
 
 export async function updateProfile(fullName: string): Promise<ActionResult<Profile>> {
@@ -43,15 +28,19 @@ export async function updateProfile(fullName: string): Promise<ActionResult<Prof
     return { success: false, error: 'Ad Soyad 2 ile 100 karakter arasında olmalıdır.' };
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
+  if (isLocalDbMode()) {
+    const updated = localUpdateProfile(user.id, name);
+    revalidatePath('/dashboard/profil');
+    revalidatePath('/dashboard');
+    return { success: true, message: 'Profil başarıyla güncellendi.', data: updated };
+  }
+
+  const supabase = await createClient();
   const { data, error } = await supabase
     .from('profiles')
     .update({
@@ -66,7 +55,6 @@ export async function updateProfile(fullName: string): Promise<ActionResult<Prof
     return { success: false, error: `Profil güncellenemedi: ${error.message}` };
   }
 
-  // Also update auth user metadata
   await supabase.auth.updateUser({
     data: { full_name: name },
   });
@@ -77,13 +65,10 @@ export async function updateProfile(fullName: string): Promise<ActionResult<Prof
 }
 
 export async function getStorageQuota(userId?: string): Promise<StorageQuota> {
-  const supabase = await createClient();
   let targetId = userId;
 
   if (!targetId) {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) {
       return {
         usedBytes: 0,
@@ -98,7 +83,11 @@ export async function getStorageQuota(userId?: string): Promise<StorageQuota> {
     targetId = user.id;
   }
 
-  // Calculate sum of file sizes owned by the user (including in trash as per specs)
+  if (isLocalDbMode()) {
+    return localGetStorageQuota(targetId);
+  }
+
+  const supabase = await createClient();
   const { data: files } = await supabase
     .from('files')
     .select('size')
@@ -120,21 +109,23 @@ export async function getStorageQuota(userId?: string): Promise<StorageQuota> {
 }
 
 export async function deleteAccount(): Promise<ActionResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Oturum açmanız gerekiyor.' };
   }
 
   const userId = user.id;
 
+  if (isLocalDbMode()) {
+    localDeleteAccount(userId);
+    await clearLocalSession();
+    revalidatePath('/', 'layout');
+    redirect('/giris');
+  }
+
   try {
     const admin = createAdminClient();
 
-    // 1. Find all files owned by user to remove from Storage
     const { data: userFiles } = await admin
       .from('files')
       .select('storage_path')
@@ -147,7 +138,6 @@ export async function deleteAccount(): Promise<ActionResult> {
       }
     }
 
-    // 2. Cascade delete database records
     await admin.from('shares').delete().or(`owner_id.eq.${userId},shared_with_user_id.eq.${userId}`);
     await admin.from('public_links').delete().eq('owner_id', userId);
     await admin.from('activity_logs').delete().eq('user_id', userId);
@@ -155,13 +145,8 @@ export async function deleteAccount(): Promise<ActionResult> {
     await admin.from('folders').delete().eq('owner_id', userId);
     await admin.from('profiles').delete().eq('id', userId);
 
-    // 3. Delete user from Supabase Auth
-    const { error: deleteUserError } = await admin.auth.admin.deleteUser(userId);
-    if (deleteUserError) {
-      console.error('Failed to delete auth user:', deleteUserError);
-    }
-
-    // 4. Sign out
+    await admin.auth.admin.deleteUser(userId);
+    const supabase = await createClient();
     await supabase.auth.signOut();
   } catch (err) {
     return {
