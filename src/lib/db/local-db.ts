@@ -239,6 +239,11 @@ function seedDemoData(db: DatabaseSync) {
   }
 }
 
+function toPlain<T>(obj: T): T {
+  if (!obj) return obj;
+  return JSON.parse(JSON.stringify(obj));
+}
+
 // -------------------------------------------------------------
 // LOCAL DB HELPER API
 // -------------------------------------------------------------
@@ -247,13 +252,13 @@ export function localAuthenticate(email: string, pass: string): Profile | null {
   const db = getLocalDb();
   const row = db.prepare('SELECT * FROM profiles WHERE lower(email) = lower(?) AND password = ?').get(email, pass) as any;
   if (!row) return null;
-  return {
-    id: row.id,
-    full_name: row.full_name,
-    email: row.email,
-    created_at: row.created_at,
-    updated_at: row.updated_at,
-  };
+  return toPlain({
+    id: String(row.id),
+    full_name: String(row.full_name),
+    email: String(row.email),
+    created_at: String(row.created_at),
+    updated_at: String(row.updated_at),
+  });
 }
 
 export function localRegister(email: string, pass: string, fullName: string): Profile {
@@ -274,20 +279,26 @@ export function localRegister(email: string, pass: string, fullName: string): Pr
     now
   );
 
-  return {
+  return toPlain({
     id,
     full_name: fullName,
     email: email.toLowerCase(),
     created_at: now,
     updated_at: now,
-  };
+  });
 }
 
 export function localGetProfile(userId: string): Profile | null {
   const db = getLocalDb();
   const row = db.prepare('SELECT id, full_name, email, created_at, updated_at FROM profiles WHERE id = ?').get(userId) as any;
   if (!row) return null;
-  return row as Profile;
+  return toPlain({
+    id: String(row.id),
+    full_name: String(row.full_name),
+    email: String(row.email),
+    created_at: String(row.created_at),
+    updated_at: String(row.updated_at),
+  });
 }
 
 export function localUpdateProfile(userId: string, fullName: string): Profile {
@@ -304,7 +315,7 @@ export function localGetStorageQuota(userId: string): StorageQuota {
   const remainingBytes = Math.max(0, TOTAL_QUOTA_BYTES - usedBytes);
   const percentage = Math.min(100, Math.round((usedBytes / TOTAL_QUOTA_BYTES) * 100));
 
-  return {
+  return toPlain({
     usedBytes,
     totalBytes: TOTAL_QUOTA_BYTES,
     usedFormatted: formatBytes(usedBytes),
@@ -312,7 +323,7 @@ export function localGetStorageQuota(userId: string): StorageQuota {
     percentage,
     remainingBytes,
     isFull: usedBytes >= TOTAL_QUOTA_BYTES,
-  };
+  });
 }
 
 export function localDeleteAccount(userId: string) {
@@ -344,11 +355,11 @@ export function localListFolders(userId: string, parentId: string | null = null)
       ORDER BY f.name ASC
     `).all(parentId) as any[];
 
-    return rows.map((r) => ({
+    return toPlain(rows.map((r) => ({
       ...r,
       is_starred: Boolean(r.is_starred),
       owner: { id: r.owner_id, full_name: r.owner_name, email: r.owner_email, created_at: '', updated_at: '' },
-    }));
+    })));
   } else {
     // Root folders owned by user
     const rows = db.prepare(`
@@ -359,11 +370,11 @@ export function localListFolders(userId: string, parentId: string | null = null)
       ORDER BY f.name ASC
     `).all(userId) as any[];
 
-    return rows.map((r) => ({
+    return toPlain(rows.map((r) => ({
       ...r,
       is_starred: Boolean(r.is_starred),
       owner: { id: r.owner_id, full_name: r.owner_name, email: r.owner_email, created_at: '', updated_at: '' },
-    }));
+    })));
   }
 }
 
@@ -377,11 +388,11 @@ export function localGetFolder(folderId: string): Folder | null {
   `).get(folderId) as any;
 
   if (!row) return null;
-  return {
+  return toPlain({
     ...row,
     is_starred: Boolean(row.is_starred),
     owner: { id: row.owner_id, full_name: row.owner_name, email: row.owner_email, created_at: '', updated_at: '' },
-  };
+  });
 }
 
 export function localCreateFolder(name: string, ownerId: string, parentId: string | null): Folder {
@@ -462,11 +473,11 @@ export function localListFiles(userId: string, folderId: string | null = null): 
       ORDER BY f.created_at DESC
     `).all(folderId) as any[];
 
-    return rows.map((r) => ({
+    return toPlain(rows.map((r) => ({
       ...r,
       is_starred: Boolean(r.is_starred),
       owner: { id: r.owner_id, full_name: r.owner_name, email: r.owner_email, created_at: '', updated_at: '' },
-    }));
+    })));
   } else {
     const rows = db.prepare(`
       SELECT f.*, p.full_name as owner_name, p.email as owner_email
@@ -476,11 +487,11 @@ export function localListFiles(userId: string, folderId: string | null = null): 
       ORDER BY f.created_at DESC
     `).all(userId) as any[];
 
-    return rows.map((r) => ({
+    return toPlain(rows.map((r) => ({
       ...r,
       is_starred: Boolean(r.is_starred),
       owner: { id: r.owner_id, full_name: r.owner_name, email: r.owner_email, created_at: '', updated_at: '' },
-    }));
+    })));
   }
 }
 
@@ -494,11 +505,11 @@ export function localGetFile(fileId: string): FileItem | null {
   `).get(fileId) as any;
 
   if (!row) return null;
-  return {
+  return toPlain({
     ...row,
     is_starred: Boolean(row.is_starred),
     owner: { id: row.owner_id, full_name: row.owner_name, email: row.owner_email, created_at: '', updated_at: '' },
-  };
+  });
 }
 
 export function localUploadFile(
@@ -582,7 +593,7 @@ export function localListTrash(userId: string) {
     ORDER BY f.deleted_at DESC
   `).all(userId) as any[];
 
-  return {
+  return toPlain({
     folders: folders.map((r) => ({
       ...r,
       is_starred: Boolean(r.is_starred),
@@ -593,7 +604,7 @@ export function localListTrash(userId: string) {
       is_starred: Boolean(r.is_starred),
       owner: { id: r.owner_id, full_name: r.owner_name, email: r.owner_email, created_at: '', updated_at: '' },
     })),
-  };
+  });
 }
 
 export function localRestoreItem(type: 'file' | 'folder', id: string, userId: string) {
@@ -773,7 +784,7 @@ export function localListSharedWithMe(userId: string) {
     }
   }
 
-  return { folders, files };
+  return toPlain({ folders, files });
 }
 
 export function localListSharesForItem(itemType: ItemType, itemId: string): Share[] {
@@ -785,7 +796,7 @@ export function localListSharesForItem(itemType: ItemType, itemId: string): Shar
     WHERE s.item_type = ? AND s.item_id = ?
   `).all(itemType, itemId) as any[];
 
-  return rows.map((r) => ({
+  return toPlain(rows.map((r) => ({
     id: r.id,
     owner_id: r.owner_id,
     shared_with_user_id: r.shared_with_user_id,
@@ -801,7 +812,7 @@ export function localListSharesForItem(itemType: ItemType, itemId: string): Shar
       created_at: '',
       updated_at: '',
     },
-  }));
+  })));
 }
 
 export function localUpdateSharePermission(shareId: string, permission: SharePermission) {
@@ -904,10 +915,10 @@ export function localListStarred(userId: string) {
     ORDER BY f.created_at DESC
   `).all(userId) as any[];
 
-  return {
+  return toPlain({
     folders: folders.map((r) => ({ ...r, is_starred: true, owner: { id: r.owner_id, full_name: r.owner_name, email: r.owner_email, created_at: '', updated_at: '' } })),
     files: files.map((r) => ({ ...r, is_starred: true, owner: { id: r.owner_id, full_name: r.owner_name, email: r.owner_email, created_at: '', updated_at: '' } })),
-  };
+  });
 }
 
 export function localSearch(userId: string, query: string) {
@@ -934,10 +945,10 @@ export function localSearch(userId: string, query: string) {
     ORDER BY f.created_at DESC
   `).all(userId, userId, clean) as any[];
 
-  return {
+  return toPlain({
     folders: folders.map((r) => ({ ...r, is_starred: Boolean(r.is_starred), owner: { id: r.owner_id, full_name: r.owner_name, email: r.owner_email, created_at: '', updated_at: '' } })),
     files: files.map((r) => ({ ...r, is_starred: Boolean(r.is_starred), owner: { id: r.owner_id, full_name: r.owner_name, email: r.owner_email, created_at: '', updated_at: '' } })),
-  };
+  });
 }
 
 export function localLogActivity(userId: string, action: string, itemType: ItemType, itemId: string, itemName?: string) {
