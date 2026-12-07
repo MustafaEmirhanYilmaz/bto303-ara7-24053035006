@@ -28,6 +28,24 @@ export function computeTaskStats(tasks: Task[]): TaskStats {
   return { total, completed, pending, completionRate };
 }
 
+function classifySupabaseError(errMessage: string): string {
+  const lower = errMessage.toLowerCase();
+  if (
+    lower.includes('could not find the table') ||
+    lower.includes('does not exist') ||
+    lower.includes('schema cache')
+  ) {
+    return 'Bağlı Supabase projesinde "tasks" tablosu bulunamadı. Doğru Supabase projesinde supabase/schema.sql dosyasını çalıştırıp Vercel env değişkenlerini kontrol edin.';
+  }
+  if (lower.includes('row-level security')) {
+    return 'Supabase RLS politikası ekleme iznini engelliyor. supabase/schema.sql dosyasının tamamını SQL Editor üzerinden çalıştırın.';
+  }
+  if (lower.includes('invalid api key') || lower.includes('jwt')) {
+    return 'Supabase API anahtarı (NEXT_PUBLIC_SUPABASE_ANON_KEY) geçersiz görünüyor. Vercel Environment Variables ayarlarını kontrol edin.';
+  }
+  return 'Veritabanı bağlantısı kurulamadı. Supabase ayarlarınızı ve SQL şemasını kontrol edin.';
+}
+
 async function runInitialSeedCheck(): Promise<void> {
   if (seededInProcess) return;
 
@@ -44,16 +62,17 @@ async function runInitialSeedCheck(): Promise<void> {
     return;
   }
 
-  const { count, error: countError } = await supabase
+  const { data: existingRows, error: selectError } = await supabase
     .from('tasks')
-    .select('id', { count: 'exact', head: true });
+    .select('id')
+    .limit(1);
 
-  if (countError) {
-    console.error('[TaskFlow DB] Görev tablosu okunamadı:', countError.message);
-    throw new Error('Veritabanına erişilemedi.');
+  if (selectError) {
+    console.error('[TaskFlow DB] Görev tablosu okunamadı:', selectError.message);
+    throw new Error(classifySupabaseError(selectError.message));
   }
 
-  if ((count ?? 0) > 0) {
+  if (existingRows && existingRows.length > 0) {
     if (!metaError) {
       await supabase
         .from('app_meta')
@@ -66,7 +85,7 @@ async function runInitialSeedCheck(): Promise<void> {
   const { error: insertError } = await supabase.from('tasks').insert(INITIAL_TASKS);
   if (insertError) {
     console.error('[TaskFlow DB] Başlangıç görevleri eklenemedi:', insertError.message);
-    throw new Error('Başlangıç görevleri oluşturulamadı.');
+    throw new Error(classifySupabaseError(insertError.message));
   }
 
   if (!metaError) {
