@@ -1,171 +1,129 @@
-# Mini Drive — Bulut Tabanlı Dosya ve Klasör Yönetim Platformu
+# TaskFlow API — Görev Yönetimi ve REST API Platformu
 
-> **Gazi Üniversitesi — BTÖ-303 Ara Uygulama 6**  
-> **Geliştirici:** Full Stack Software Engineer, Senior Architect & Application Security Specialist
+Gazi Üniversitesi **BTÖ-303 Web Tabanlı Programlama** dersi kapsamında geliştirilen **Ara Uygulama 7: Görev Defteri API'si ve Token** projesi.
 
----
+## Özellikler
 
-## 📌 Proje Genel Bakışı
-
-**Mini Drive**, modern, minimalist ve kurumsal SaaS standartlarında geliştirilmiş bulut tabanlı bir dosya ve klasör yönetim platformudur. Kullanıcılar hesap oluşturup güvenle oturum açabilir, en az 3 seviye derinlikte iç içe klasörler oluşturabilir, JPG, PNG, WEBP ve PDF formatlarındaki dosyaları sürükle-bırak veya dosya seçici ile yükleyebilir, önizleyebilir, indirebilir, diğer kullanıcılarla **Görüntüleyici (Viewer)** veya **Düzenleyici (Editor)** yetkileriyle paylaşabilir ve 20 MB depolama kotasını takip edebilirler.
-
----
-
-## 🚀 Öne Çıkan Özellikler ve Modüller
-
-### 1. Üyelik ve Depolama Alanı (14 Puan)
-- **Supabase Auth & Session Güvenliği:** HttpOnly çerez tabanlı güvenli oturum yönetimi (`@supabase/ssr`).
-- **Doğrulama ve Hata Yönetimi:** Zod ve istemci/sunucu tarafı validasyonlar, Türkçe anlaşılır hata mesajları.
-- **20 MB Depolama Kotası:** Gerçek dosya kayıtlarından anlık hesaplanan kota; çöp kutusundaki dosyalar kalıcı silinene kadar kotada tutulur. Görsel renk değiştiren ilerleme çubuğu (progress bar).
-- **Profil Düzenleme:** Ad ve soyad güncelleme.
-- **Hesap Silme (Cascade):** Kullanıcının depolama alanındaki tüm fiziksel dosyalarını, paylaşımlarını, klasör ve veri tabanı kayıtlarını temizleyen çift onaylı mekanizma.
-
-### 2. Klasör Yönetimi (14 Puan)
-- **3+ Seviye Hiyerarşik Yapı:** Ana klasör altında sınırsız ve en az 3 seviye iç içe klasör desteği (`Üniversite > BTÖ-303 > Ödevler`).
-- **Breadcrumb Navigasyonu:** Tıklanabilir ve anlık konum gösteren ekmek kırıntısı navigasyonu.
-- **Yeniden Adlandırma & Döngüsüz Taşıma (Cycle Prevention):** Bir klasörün kendi içine veya kendi alt klasörlerine taşınmasını engelleyen sunucu denetimi.
-- **Soft Delete:** Klasör silindiğinde altındaki tüm klasör ve dosyalar güvenle çöp kutusuna taşınır.
-
-### 3. Dosyalar ve Güvenlik (14 Puan)
-- **Sürükle-Bırak & Dosya Seçimi:** Yükleme ilerleme çubuğu (progress bar) ile çift yükleme yöntemi.
-- **Desteklenen Formatlar:** JPG, PNG, WEBP, PDF (Maks. 3 MB dosya sınırı).
-- **Gerçek İçerik (Magic Bytes) Denetimi:** Yalnızca uzantıya bakılmaz; dosyanın ilk baytları (`FF D8 FF`, `89 50 4E 47`, `%PDF`, `RIFF...WEBP`) kontrol edilerek sahte uzantılı (örneğin `.exe` iken `.jpg` yapılmış) zararlı dosyalar sunucu ve istemcide anında engellenir.
-- **Güvenli Dosya Adları:** Path traversal (`../`, `..\`), null byte ve geçersiz karakterler otomatik temizlenir.
-- **Özel (Private) Storage Bucket:** Dosyalar genel erişime açık değildir; UUID tabanlı dosya yolları kullanılır ve yalnızca yetkili kullanıcılara süreli signed URL veya güvenli route üzerinden sunulur.
-- **Gelişmiş Önizleme ve İndirme:** Görseller için yakınlaştırma/uzaklaştırma modalı, PDF'ler için gömülü okuyucu ve özgün dosya adı ile güvenli indirme.
-
-### 4. Çöp Kutusu ve Tutarlılık (14 Puan)
-- **Soft Delete & Geri Yükleme:** Çöpe taşınan öğeler orijinal konumuna geri döner; orijinal üst klasör silinmişse güvenle Ana Klasör'e aktarılır.
-- **Kalıcı Silme & Boşaltma:** Supabase Storage'daki fiziksel dosyaları ve veri tabanı ilişkilerini temizler; depolama kotasını anında günceller.
-
-### 5. Paylaşım ve Rol Tabanlı İzinler (14 Puan)
-- **E-posta ile Paylaşım:** Kullanıcılar dosyalarını ve klasörlerini e-posta ile diğer kayıtlı kullanıcılarla paylaşabilir.
-- **Özyinelemeli (Recursive) İzin Mirası:** Paylaşılan bir klasörün altındaki tüm klasör ve dosyalar üst klasörün izinlerini otomatik miras alır.
-- **Yetki Modeli:**
-  - **Görüntüleyici (Viewer):** Görüntüleyebilir, indirebilir, içerikleri görebilir. Dosya yükleyemez, adlandıramaz, taşıyamaz, silemez.
-  - **Düzenleyici (Editor):** Görüntüleyebilir, indirebilir, dosya yükleyebilir, yeniden adlandırabilir, taşıyabilir. Dosya/klasör SİLEMEZ ve paylaşım yönetemez (Yalnızca sahip silebilir).
-- **Anında Yetki Kaldırma:** Paylaşım silindiğinde erişim anında kesilir.
-
-### 6. Bonus ve Farklılaştırıcı Özellikler (10 Puan)
-- **Izgara ve Liste Görünümü (Grid / List View):** Tek tıkla değiştirilebilen ve akıcı dosya tarama arayüzü.
-- **Global Arama:** Hem sahip olunan hem de kullanıcının erişim izni bulunan paylaşılan dosya ve klasörlerde hızlı arama.
-- **Yıldızlı Öğeler:** Hızlı erişim için yıldız ekleme ve filtreleme.
-- **Son Kullanılanlar:** Gerçek `activity_logs` kayıtlarına dayanan en son erişilen dosyalar listesi.
-- **Genel Bağlantıyla Paylaşım (Public Links):** Kriptografik güvenli token ile salt okunur, süreli ve anında iptal edilebilir genel bağlantı oluşturma (`/share/[token]`).
-- **Hakkında Sayfası:** Mimari, teknolojiler ve depolama servisi seçim gerekçesini içeren kurumsal sayfa.
+- **Görev Defteri (`/`, `/gorevler`)**: Supabase PostgreSQL üzerinde kalıcı görev ekleme, listeleme, tamamlama durumu değiştirme, silme ve istatistik takibi.
+- **Standart REST API (`/api/ping`, `/api/tasks`, `/api/tasks/:id`)**: Bearer token (`API_KEY`) doğrulamalı CRUD API ve tam CORS + `OPTIONS` (204) desteği.
+- **API Test Konsolu (`/konsol`)**: Kendi API'nizi ve sınıf arkadaşlarınızın Vercel API adreslerini doğrudan tarayıcıdan test edebileceğiniz Postman benzeri istemci.
+- **Harici API Entegrasyonu (`/api/hava`, `/hava-durumu`)**: Open-Meteo verilerini sunucu tarafından çekip sade JSON olarak sunan hava durumu modülü (Ankara, İstanbul, İzmir, Antalya, Eskişehir, Bursa).
+- **Nasıl Çalışır? (`/nasil-calisir`) & API Dokümantasyonu (`/api-dokumantasyonu`)**: Mimari anlatım ve kopyalanabilir endpoint örnekleri.
 
 ---
 
-## 🛠️ Teknoloji Mimarisi
+## Teknoloji Yığını
 
-- **Frontend & Full Stack Framework:** Next.js 16 (App Router), React 19, TypeScript
-- **Stil & Arayüz:** Tailwind CSS v4, Lucide React, Radix/shadcn UI tasarım sistemi, Sonner Toast
-- **Veri Tabanı & Yetkilendirme:** Supabase PostgreSQL, Row Level Security (RLS) Politikaları
-- **Oturum & Kimlik Doğrulama:** Supabase Auth, `@supabase/ssr` (HttpOnly Cookie-based)
-- **Dosya Depolama:** Supabase Storage (Private Bucket: `mini-drive-files`)
-- **Doğrulama & Güvenlik:** Zod, Magic Bytes / File Signatures binary analiz
-- **Yayın Platformu:** Vercel
+- **Framework**: Next.js (App Router, Route Handlers, Server Actions)
+- **Dil**: TypeScript
+- **Arayüz**: React, Tailwind CSS, Lucide React, Sonner
+- **Veritabanı**: Supabase PostgreSQL (`@supabase/supabase-js`)
+- **Dağıtım**: Vercel Serverless Functions
 
 ---
 
-## 👥 Demo Hesaplar (Değerlendirme İçin)
+## Yerel Kurulum
 
-Aşağıdaki demo hesaplar değerlendirme için hazır durumdadır ve giriş ekranındaki **"Değerlendirme Demo Hesapları"** kartlarından tek tıkla forma doldurulabilir:
-
-| Hesap | E-posta | Şifre | Rol / Durum |
-| :--- | :--- | :--- | :--- |
-| **Hesap A** | `a@demo.com` | `Demo1234` | Sahip (BTÖ-303 klasör yapısı & dosyaları mevcut) |
-| **Hesap B** | `b@demo.com` | `Demo1234` | Paylaşılan Kullanıcı (Hesap A'nın paylaştığı klasöre Düzenleyici erişimi var) |
-
-### Hesap A Klasör Hiyerarşisi:
-```text
-Ana Klasör
-├── Üniversite
-│   ├── BTÖ-303
-│   │   ├── Ödevler (BTO303_AraUygulama6_Raporu.pdf)
-│   │   └── Ders Notları (Hafta_6_Ders_Notu.pdf)
-│   └── Projeler (BTO_Donem_Projesi.pdf)
-├── Kişisel
-│   ├── Belgeler (Kimlik_Belgesi.pdf)
-│   └── Görseller (Gazi_Logo.png)
-└── Paylaşılan Klasör (Proje_Sunumu.pdf, Ortak_Calisma_Gorseli.jpg) -> Hesap B ile Editor olarak paylaşıldı!
-```
-
----
-
-## ⚙️ Kurulum ve Yerel Geliştirme
-
-### 1. Bağımlılıkları Yükleyin:
-```bash
-npm install
-```
-
-### 2. Ortam Değişkenlerini Tanımlayın:
-`.env.example` dosyasını `.env.local` olarak kopyalayın:
-```bash
-cp .env.example .env.local
-```
-Supabase projenizden aldığınız bilgileri `.env.local` içine ekleyin:
-```env
-NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key
-SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
-NEXT_PUBLIC_APP_URL=http://localhost:3000
-```
-
-### 3. Veri Tabanı Şemasını Uygulayın:
-Supabase Dashboard -> **SQL Editor** ekranına gidin ve `supabase/migrations/001_initial_schema.sql` dosyasının içeriğini yapıştırarak çalıştırın. Bu işlem:
-- `profiles`, `folders`, `files`, `shares`, `activity_logs`, `public_links` tablolarını,
-- Gerekli RLS güvenlik politikalarını,
-- Döngü engelleme ve kota hesaplama fonksiyonlarını,
-- `mini-drive-files` özel (private) depolama sepetini oluşturacaktır.
-
-### 4. Demo Hesapları Tohumlayın (Seed):
-```bash
-npm run seed
-```
-
-### 5. Testleri Çalıştırın:
-```bash
-npm test
-```
-
-### 6. Geliştirme Sunucusunu Başlatın:
-```bash
-npm run dev
-```
-Uygulama `http://localhost:3000` adresinde çalışacaktır.
-
----
-
-## 🚢 Vercel Üzerinde Canlı Yayına Alma (Deployment)
-
-1. Projeyi GitHub reponuza push edin:
+1. Bağımlılıkları yükleyin:
    ```bash
-   git add .
-   git commit -m "feat: complete mini drive full-stack implementation"
-   git push origin main
+   npm install
    ```
-2. [Vercel Dashboard](https://vercel.com)'a gidin ve **"Add New Project"** seçeneğiyle repoyu bağlayın.
-3. **Environment Variables** bölümüne şu değişkenleri ekleyin:
-   - `NEXT_PUBLIC_SUPABASE_URL`
-   - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
-   - `SUPABASE_SERVICE_ROLE_KEY`
-   - `NEXT_PUBLIC_APP_URL` (Vercel deployment alan adı: `https://...vercel.app`)
-4. **Deploy** butonuna tıklayın.
+2. `.env.example` dosyasını `.env.local` olarak kopyalayın ve kendi değerlerinizi girin:
+   ```bash
+   cp .env.example .env.local
+   ```
+3. Güvenli bir `API_KEY` üretip `.env.local` dosyasına ekleyin (`tk_` ile başlamalı ve en az 24 karakter olmalıdır):
+   ```bash
+   node -e "console.log('tk_' + require('crypto').randomBytes(18).toString('hex'))"
+   ```
+4. `supabase/schema.sql` dosyasını Supabase SQL Editor'de çalıştırın (3 başlangıç görevi yalnızca ilk kurulumda eklenir).
+5. Geliştirme sunucusunu başlatın:
+   ```bash
+   npm run dev
+   ```
 
 ---
 
-## 🏆 100 Puanlık Değerlendirme Kriterleri Matrisi
+## Vercel Deployment Adımları
 
-| Kriter | Puan | Durum | Açıklama |
-| :--- | :---: | :---: | :--- |
-| **Modül 1 — Üyelik ve Depolama Alanı** | 14 | ✅ TAM | Kayıt, giriş, profil düzenleme, 20 MB kota kontrolü, storage temizlikli hesap silme. |
-| **Modül 2 — Klasörler** | 14 | ✅ TAM | 3+ seviye iç içe klasör, breadcrumbs, döngüsüz taşıma, yeniden adlandırma, soft delete. |
-| **Modül 3 — Dosyalar** | 14 | ✅ TAM | Sürükle-bırak yükleme, progress bar, JPG/PNG/WEBP/PDF, 3 MB limit, önizleme modalı, indirme. |
-| **Modül 4 — Çöp Kutusu** | 14 | ✅ TAM | Soft delete listeleme, orijinal konuma geri yükleme, storage temizlikli kalıcı silme, boşaltma. |
-| **Modül 5 — Paylaşım** | 14 | ✅ TAM | E-posta ile paylaşım, Viewer/Editor izinleri, özyinelemeli izin mirası, anında yetki iptali. |
-| **Güvenli Dosya İşleme** | 10 | ✅ TAM | Magic Bytes analizi, path traversal koruması, private bucket, RLS ve sunucu yetkilendirmesi. |
-| **Yayın ve Demo Hesaplar** | 10 | ✅ TAM | Giriş ekranında demo kartları, idempotent `npm run seed` scripti, Hesap A ve Hesap B senaryosu. |
-| **Farklılaştırıcı Özellikler & Tasarım** | 10 | ✅ TAM | Grid/List görünümü, global arama, yıldızlılar, son kullanılanlar, genel bağlantı, Hakkında sayfası. |
-| **TOPLAM** | **100 / 100** | ✅ | **Eksiksiz, test edilmiş ve yayına hazır.** |
+### 1. GitHub Deposu Oluşturma
+GitHub hesabınızda yeni bir depo (ör. `taskflow-api`) oluşturun. `.env.local` dosyasının `.gitignore` tarafından hariç tutulduğundan emin olun.
+
+### 2. Projeyi GitHub'a Gönderme
+```bash
+git add .
+git commit -m "feat: TaskFlow API tam uygulama"
+git branch -M main
+git remote add origin https://github.com/KULLANICI_ADINIZ/taskflow-api.git
+git push -u origin main
+```
+
+### 3. Vercel Üzerinden Projeyi Import Etme
+1. [Vercel](https://vercel.com) paneline giriş yapın.
+2. **Add New → Project** seçip GitHub deponuzu import edin.
+3. Framework Preset otomatik olarak **Next.js** seçilecektir.
+
+### 4. Supabase Projesi Oluşturma
+1. [Supabase](https://supabase.com) üzerinde yeni bir proje oluşturun.
+2. **Project Settings → API** bölümünden `Project URL` (`NEXT_PUBLIC_SUPABASE_URL`) ve `anon public` anahtarını (`NEXT_PUBLIC_SUPABASE_ANON_KEY`) kopyalayın.
+
+### 5. SQL Şemasını Supabase SQL Editor Üzerinden Çalıştırma
+1. Supabase panelinde **SQL Editor** sekmesine gidin.
+2. Bu projedeki `supabase/schema.sql` dosyasının içeriğini yapıştırıp **Run** butonuna tıklayın.
+3. `public.tasks` ve `public.app_meta` tablolarının oluşturulduğunu ve 3 başlangıç görevinin eklendiğini **Table Editor** üzerinden doğrulayın.
+
+### 6. Vercel Environment Variables Ayarları
+Vercel proje ayarlarından **Settings → Environment Variables** sayfasına gidin ve aşağıdaki üç değişkeni ekleyin:
+
+| Değişken Adı | Açıklama | Önerilen Ortam Kapsamı |
+| --- | --- | --- |
+| `NEXT_PUBLIC_SUPABASE_URL` | Supabase proje URL'i | Production, Preview, Development |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anonim istemci anahtarı | Production, Preview, Development |
+| `API_KEY` | Sunucu tarafı REST API token'ı (`tk_...`) | Production, Preview, Development |
+
+> **Önemli Güvenlik Notu:** `API_KEY` değişkenini kesinlikle `NEXT_PUBLIC_API_KEY` olarak tanımlamayın, kaynak koduna veya `README.md` dosyasına yazmayın.
+
+### 7. API_KEY Oluşturma ve Tanımlama
+Yerel terminalinizde aşağıdaki komutla rastgele güvenli bir token üretip Vercel'deki `API_KEY` değerine yapıştırabilirsiniz:
+```bash
+node -e "console.log('tk_' + require('crypto').randomBytes(18).toString('hex'))"
+```
+
+### 8. Deployment İşlemi
+Environment variables eklendikten sonra Vercel'de **Deploy** (veya mevcut dağıtımı **Redeploy**) başlatın. Build başarılı olduğunda Vercel size `https://proje-adiniz.vercel.app` adresini verecektir.
+
+### 9. Deployment Sonrası API Testleri
+
+1. **Sağlık kontrolü (`GET /api/ping`)**:
+   ```bash
+   curl -i https://proje-adiniz.vercel.app/api/ping
+   ```
+   Beklenen: `HTTP 200` ve `{"ok":true}`.
+
+2. **Tokensız erişim engeli (`401`)**:
+   ```bash
+   curl -i https://proje-adiniz.vercel.app/api/tasks
+   ```
+   Beklenen: `HTTP 401` ve `{"error":"Geçersiz veya eksik API anahtarı"}`.
+
+3. **Token ile görev listeleme (`200`)**:
+   ```bash
+   curl -i https://proje-adiniz.vercel.app/api/tasks \
+     -H "Authorization: Bearer YOUR_API_KEY"
+   ```
+
+4. **Yeni görev ekleme (`201`)**:
+   ```bash
+   curl -i -X POST https://proje-adiniz.vercel.app/api/tasks \
+     -H "Authorization: Bearer YOUR_API_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{"title":"Vercel canlı test görevi"}'
+   ```
+
+5. **Hava durumu proxy testi (`200`)**:
+   ```bash
+   curl -i "https://proje-adiniz.vercel.app/api/hava?city=Ankara"
+   ```
+
+6. **Tarayıcı üzerinden CORS testi**:
+   `/konsol` sayfasını açıp başka bir arkadaşınızın Vercel adresini ve paylaştığı token'ı girerek `GET /api/tasks` ve `POST /api/tasks` çağrılarını test edin.
